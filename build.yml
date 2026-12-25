@@ -1,0 +1,49 @@
+name: build
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip project
+        run: if [ -f project.zip ]; then unzip -o project.zip; fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Signing key (created once, so updates install over the old app)
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug"
+            git config user.name bot
+            git config user.email bot@users.noreply.github.com
+            git add debug.keystore
+            git commit -m "add signing key"
+            git push
+          fi
+      - name: Build APK
+        env:
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: ${{ github.workspace }}/debug.keystore
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+        run: |
+          U=https://github.com/godotengine/godot/releases/download/4.3-stable
+          wget -q $U/Godot_v4.3-stable_linux.x86_64.zip $U/Godot_v4.3-stable_export_templates.tpz
+          unzip -q Godot_v4.3-stable_linux.x86_64.zip -d /tmp/godot
+          unzip -q Godot_v4.3-stable_export_templates.tpz -d /tmp/tpl
+          mkdir -p ~/.local/share/godot/export_templates ~/.config/godot
+          mv /tmp/tpl/templates ~/.local/share/godot/export_templates/4.3.stable
+          rm Godot_v4.3-stable_*
+          printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/android_sdk_path = "%s"\nexport/android/java_sdk_path = "%s"\n' "$ANDROID_HOME" "$JAVA_HOME" > ~/.config/godot/editor_settings-4.3.tres
+          G=/tmp/godot/Godot_v4.3-stable_linux.x86_64
+          $G --headless --import || true
+          $G --headless --quit-after 120 2>&1 | tee run.log
+          if grep -E "SCRIPT ERROR|Parse Error" run.log; then exit 1; fi
+          $G --headless --export-debug Android game.apk
+          test -f game.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenRoad-apk
+          path: game.apk
